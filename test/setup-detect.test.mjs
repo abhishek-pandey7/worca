@@ -8,6 +8,7 @@ const home = useTempHome(after);
 const REAL = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
 process.env.HOME = home; process.env.USERPROFILE = home;
 
+const { engineReadiness } = await import('../src/core/engines/readiness.mjs');
 const { detectSetup, DETECT_CHECKS, defaultProbes } = await import('../src/core/setup/detect.mjs');
 const { _testing: gitInfo } = await import('../src/core/git-info.mjs');
 const { detectClaude } = await import('../src/core/onboarding.mjs');
@@ -300,4 +301,35 @@ test('GET /api/setup/team answers { file, homes, savedKeys }; ?homes=1 answers {
   assert.equal(draft.doc.schema, 1);
   assert.ok(Array.isArray(draft.warnings));
   assert.doesNotMatch(draft.text, /networkProxy|providers|apiKey|token/i);
+});
+
+test('the engines facts keep finding, and carry no key when it is null', async () => {
+  const finding = { engine: 'codex', state: 'missing', reason: 'not-found' };
+  const { checks } = await detectSetup({ probes: { ...mockProbes, engines: fast([
+    { name: 'claude', label: 'Claude Code', ready: true, reason: null },
+    { name: 'codex', label: 'Codex', ready: false, reason: 'x', cause: 'missing', finding },
+  ]) } });
+  const [ready, missing] = checks.find((c) => c.id === 'harnesses').facts.engines;
+  assert.deepEqual(missing.finding, finding);
+  assert.ok(!('finding' in ready));
+});
+
+test('harness facts keep command and inUse next to finding', async () => {
+  const finding = { engine: 'codex', state: 'missing', reason: 'not-found' };
+  const { checks } = await detectSetup({ probes: { ...mockProbes, engines: fast([
+    { name: 'codex', label: 'Codex', ready: false, reason: 'x', cause: 'missing', finding, command: 'codex', inUse: false },
+    { name: 'claude', label: 'Claude Code', ready: true, reason: null },
+  ]) } });
+  const [codex, claude] = checks.find((c) => c.id === 'harnesses').facts.engines;
+  assert.deepEqual([codex.command, codex.inUse], ['codex', false]);
+  assert.ok(!('command' in claude) && !('inUse' in claude));
+});
+
+test('the setup assistant\'s engines check answers inside its own limit with a CLI that hangs', async () => {
+  const wait = (ms, v) => () => new Promise((r) => setTimeout(() => r(v), ms));
+  const { listEngines } = await import('../src/core/engines/index.mjs');
+  const quick = Object.fromEntries(listEngines().map((e) => [e.name, wait(0, {})]));
+  const { checks } = await detectSetup({ budgetMs: 175, probes: { ...mockProbes, engines: () => engineReadiness({ force: true, mock: false, backends: () => [],
+    env: {}, usedEngines: () => ['claude'], cliCheck: wait(400, null), preflights: { ...quick, claude: wait(400, {}) } }) } });
+  assert.notEqual(checks.find((c) => c.id === 'harnesses').line, "Couldn't check this in time.");
 });

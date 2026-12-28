@@ -93,7 +93,6 @@ test('e3. a later folder whose shim names a node script wins over an earlier unr
   assert.deepEqual(r.prefixArgs, [script]);
 });
 
-// VS Code's Copilot launcher (issue #1593).
 const VSCODE = 'C:\\Users\\u\\AppData\\Local\\Programs\\Microsoft VS Code\\bin';
 const LAUNCHER_DIR = 'c:\\Users\\u\\AppData\\Roaming\\Code\\User\\globalStorage\\github.copilot-chat\\Copilot-Shim';
 const LAUNCHER = join(LAUNCHER_DIR, 'copilot.exe');
@@ -115,7 +114,6 @@ test('v2. copilot-shim before a standalone .exe: the full path, since the bare n
   assert.ok(r.note.includes(STANDALONE));
   assert.deepEqual(cliReady('copilot', COPILOT_CLI, o), { ready: true, bin: STANDALONE, hint: null });
   assert.equal(explainUnspawnableCli('copilot', COPILOT_CLI, o), null);
-  // Launcher after it: the bare name already starts the standalone one.
   assert.equal(resolveCliBin('copilot', COPILOT_CLI, at(['D:\\bin', LAUNCHER_DIR], LAUNCHER, STANDALONE)).bin, 'copilot');
 });
 
@@ -155,16 +153,16 @@ test('v6. memo: neither a launcher fallback nor a bare-name .exe is served once 
     process.env.PATH = `${shimDir};${npm};${bin}`;
     const resolve = () => resolveCliBin('copilot', COPILOT_CLI);
     writeFileSync(join(shimDir, 'copilot.exe'), '');
-    assert.equal(resolve().bin, 'copilot');                        // only the launcher
-    writeFileSync(join(bin, 'copilot.exe'), '');
-    assert.equal(resolve().bin, join(bin, 'copilot.exe'));         // a real one was installed
-    rmSync(join(shimDir, 'copilot.exe'));
     assert.equal(resolve().bin, 'copilot');
-    writeFileSync(join(shimDir, 'copilot.exe'), '');               // the launcher appears in front of it
+    writeFileSync(join(bin, 'copilot.exe'), '');
     assert.equal(resolve().bin, join(bin, 'copilot.exe'));
     rmSync(join(shimDir, 'copilot.exe'));
     assert.equal(resolve().bin, 'copilot');
-    rmSync(join(bin, 'copilot.exe'));                              // uninstalled: npm is next
+    writeFileSync(join(shimDir, 'copilot.exe'), '');
+    assert.equal(resolve().bin, join(bin, 'copilot.exe'));
+    rmSync(join(shimDir, 'copilot.exe'));
+    assert.equal(resolve().bin, 'copilot');
+    rmSync(join(bin, 'copilot.exe'));
     writeFileSync(join(npm, 'copilot.cmd'), '');
     writeFileSync(join(npm, 'x', 'c.js'), '');
     assert.equal(resolve().source, 'node');
@@ -322,4 +320,23 @@ test('cliNotInstalled: a missing binary in words, naming its env var; null when 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('cliReady on POSIX: a folder or a file that is not executable is not ready', { skip: process.platform === 'win32' }, async () => {
+  const { chmodSync } = await import('node:fs');
+  const dir = tmpDir('worca-cc-ready-');
+  const folder = join(dir, 'claude-dir');
+  const plain = join(dir, 'claude-plain');
+  const prog = join(dir, 'claude-prog');
+  mkdirSync(folder);
+  writeFileSync(plain, '#!/bin/sh\n');
+  writeFileSync(prog, '#!/bin/sh\n');
+  chmodSync(plain, 0o644);
+  chmodSync(prog, 0o755);
+  assert.equal(cliReady(folder, GENERIC_CLI, { platform: 'linux' }).ready, false);
+  assert.equal(cliReady(plain, GENERIC_CLI, { platform: 'linux' }).ready, false);
+  assert.equal(cliReady(prog, GENERIC_CLI, { platform: 'linux' }).ready, true);
+  assert.equal(cliReady('claude', GENERIC_CLI, { platform: 'linux', pathEnv: dir, exists: (p) => p === join(dir, 'claude') }).ready, true);
+  assert.equal(cliReady('claude-plain', GENERIC_CLI, { platform: 'linux', pathEnv: dir }).ready, false);
+  assert.equal(cliReady('claude-prog', GENERIC_CLI, { platform: 'linux', pathEnv: dir }).ready, true);
 });

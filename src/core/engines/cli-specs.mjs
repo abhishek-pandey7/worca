@@ -21,7 +21,7 @@ export const COPILOT_CLI = Object.freeze({
     seg('node_modules/@github/copilot-win32-{arch}/copilot.exe'),
   ]),
   allowNode: true,
-  // VS Code's Copilot Chat puts its own `copilot` launcher on PATH; it is not the CLI worca can drive (#1593).
+  // Why: VS Code's Copilot Chat puts a `copilot` launcher on PATH that Worca cannot drive.
   lastResortDirs: Object.freeze(['copilot-shim']),
 });
 

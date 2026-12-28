@@ -1,7 +1,4 @@
-// A bare name follows PATH order: the first folder with a usable CLI wins, whether
-// an .exe or a shim that resolves (within one folder the .exe wins). A folder named
-// in the spec's `lastResortDirs` is used only when no other folder has a usable one.
-import { existsSync, statSync, openSync, readSync, closeSync } from 'node:fs';
+import { existsSync, statSync, accessSync, constants as FS, openSync, readSync, closeSync } from 'node:fs';
 import { join, dirname, extname } from 'node:path';
 
 export const GENERIC_CLI = Object.freeze({ id: 'generic', label: 'the CLI', envVar: null, candidates: [], allowNode: true });
@@ -106,8 +103,6 @@ function probe(bin, spec, opts) {
   const label = spec.label;
   const noteFor = (exe) => `using the npm-installed ${label} binary ${exe} ("${name}" on PATH is npm's .cmd shim, which Node cannot spawn directly)`;
 
-  // What this folder's shims resolve to, or null. The first shim whose directory holds a native candidate
-  // uses it; else the folder's first shim is parsed.
   const fromShims = (shims) => {
     const shim = shims[0];
     let native1 = null;
@@ -146,7 +141,7 @@ function probe(bin, spec, opts) {
 
   const dirs = explicitPath ? [null] : pathDirs(pathEnv);
   const lastResortDirs = (spec.lastResortDirs ?? []).map((d) => d.toLowerCase());
-  let bareHit = null; // the file Windows would start for the bare name: the first .com/.exe on PATH
+  let bareHit = null;
   let fallback = null;
   let winner = null;
   for (const dir of dirs) {
@@ -175,7 +170,6 @@ function probe(bin, spec, opts) {
   if (!winner) return out;
   if (!winner.file) { out.resolved = { ...winner, shim: out.shims[0] }; return out; }
   out.exe = true;
-  // The bare name is enough only when Windows would start the chosen file for it.
   const byName = explicitPath || bareHit === winner.file;
   out.resolved = { bin: byName ? bin : winner.file, prefixArgs: [], source: 'exe', shim: null,
     note: byName ? null : `using ${winner.file} ("${name}" alone would start ${bareHit}, earlier on PATH)` };
@@ -300,7 +294,19 @@ function cliReadyNow(bin, spec, opts) {
     const hit = findOnPath(name, pathEnv, exists, ['.exe', ''], ';');
     return { ready: !!hit, bin: hit || name, hint: null };
   }
-  if (hasSep(name)) return { ready: exists(name), bin: name, hint: null };
-  const hit = findOnPath(name, pathEnv, exists, [''], ':');
+  const executable = opts.executable ?? (opts.exists ? () => true : isExecutableFile);
+  const usable = (p) => exists(p) && executable(p);
+  if (hasSep(name)) return { ready: usable(name), bin: name, hint: null };
+  const hit = findOnPath(name, pathEnv, usable, [''], ':');
   return { ready: !!hit, bin: hit || name, hint: null };
+}
+
+function isExecutableFile(p) {
+  try {
+    if (!statSync(p).isFile()) return false;
+    accessSync(p, FS.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
 }

@@ -829,25 +829,25 @@ and nothing else changes. A file that cannot be used is named in the run (`::err
 
 **The file.** `version` (1), `sets` (1 to 5), and optionally `ready` and `quietAfter`.
 - A set has an `id`, who it is for (`roles` and/or `logins`, or `others: true` for everybody else, which must be the last
-  set), `from` (`opened`: label every new pull request; `asked`: only after the review label was set) and `labels`, the
+  set), `from` (`opened`: label every new pull request; `asked`: only after the review label was set; until then no label is added or taken off, also not `ready`) and `labels`, the
   name for each state (`waiting`, `changes`, `ready`, `done`). A state with no name is simply not set. A name may mean only one state.
 - `ready` gives the conditions for the ready label: `score`, `waitMinutes` (the wait for unfinished checks, up to 60),
   `checks` (names that must be there and succeed) and `approval` (`paths`: `"sensitive"` or globs, with the `roles` and/or `logins` whose approval of the latest commit is needed).
-- `quietAfter` (`roles` and/or `logins`): for the `others` set, a review is left to a maintainer who has already reviewed or commented. Setting the review label again asks for a review, unless another maintainer is already on it. The reviewer then posts nothing and the check "PR review" says "Left to a maintainer"; labels are left alone, except that "ready" still goes off after a push. In the review job the same rule applies at the end: when the person commented meanwhile, no label is changed and no "PR review state" check is written, and the log names the login.
+- `quietAfter` (`roles` and/or `logins`): for the `others` set, a review is left to a maintainer who has already reviewed or commented. Setting the review label again asks for a review, unless another maintainer is already on it. Without the key, the review label alone decides. The reviewer then posts nothing and the check "PR review" says "Left to a maintainer"; labels are left alone, except that "ready" still goes off after a push and a merged or closed pull request still gets `done`. In the review job the same rule applies at the end: when the person commented meanwhile, no label is changed and no "PR review state" check is written, and the log names the login.
 
 **When labels change.**
 
 | What happens | Label |
 |---|---|
 | opened, reopened, ready for review; the review label is set | `waiting` (for `from: asked` only once a review was asked for) |
-| new commits | the `ready` label goes at once, whether or not a review starts; `waiting` as above |
-| any event but close, on a head this reviewer has not reviewed (no review of its own with the Worca stamp on that commit) | the `ready` label goes |
+| new commits | the `ready` label goes at once, whether or not a review starts (for `from: asked` only once a review was asked for); `waiting` as above |
+| any event but close, on a head this reviewer has not reviewed (no review of its own with the Worca stamp on that commit) | the `ready` label goes (for `from: asked` only once a review was asked for) |
 | review posted, a critical or major point is open, the reviewer requests changes, or GitHub says there is a conflict | `changes` |
 | review posted, nothing blocking, every condition holds | `ready` |
 | review posted, nothing blocking, a condition is missing | `waiting` |
 | merged or closed | `done`, only when a state label of the sets is on the pull request |
 
-One state label at a time: setting one takes off the others of all sets; every other label stays as it is. A review that was not posted (superseded, paused, over budget, broken, already there from another run) changes no label. Nothing here merges. A label set by hand stays until the next push, review or close, and a hand-set `ready` goes off when the head was not reviewed. The labels are read again right before they are written, so a label added or a close during a wait is respected: when they changed, the plan is made again, up to 3 times, and if they still keep changing only the ready labels come off (when the event drops ready). Label names are compared without regard to case, and a label is removed by the spelling the pull request has. After the wait and again right before ready is written, the review job reads the pull request, its reviews and the conflict state again; a missing condition then gives `waiting`, and a draft or closed pull request gets nothing, no label and no check. A draft is never touched, not even on a push or a close, so a draft that had `ready` keeps it.
+One state label at a time: setting one takes off the others of all sets; every other label stays as it is. A review that was not posted (superseded, paused, over budget, broken, already there from another run) changes no label. Nothing here merges. Once a review was asked for (always, with `from: opened`), a label set by hand stays until the next push, review or close, and a hand-set `ready` goes off when the head was not reviewed. The labels are read again right before they are written, so a label added or a close during a wait is respected: when they changed, the plan is made again, up to 3 times, and if they still keep changing only the ready labels come off (when the event drops ready). Label names are compared without regard to case, and a label is removed by the spelling the pull request has. After the wait and again right before ready is written, the review job reads the pull request, its reviews and the conflict state again; a missing condition then gives `waiting`, and a draft or closed pull request gets nothing, no label and no check. A draft is never touched, not even on a push or a close, so a draft that had `ready` keeps it.
 
 **Conditions for ready,** all on the reviewed head, read after the review is posted:
 - the score is at least `score` (no score: does not hold);

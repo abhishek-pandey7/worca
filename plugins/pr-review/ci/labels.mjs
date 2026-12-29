@@ -15,7 +15,7 @@ const BASE_REF = /^[A-Za-z0-9._/-]{1,200}$/;
 const LOGIN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}(\[bot\])?$/;
 const EVENT = /^[A-Z_]{1,32}$/;
 const MAX_RESULT_BYTES = 1024 * 1024;
-const ACTIONS = ['opened', 'reopened', 'ready_for_review', 'synchronize', 'labeled', 'closed'];
+const ACTIONS = ['opened', 'reopened', 'ready_for_review', 'synchronize', 'labeled', 'edited', 'closed'];
 const WAIT_STEP_MS = 30000;
 const MERGEABLE_TRIES = 5;
 const MERGEABLE_PAUSE_MS = 3000;
@@ -57,7 +57,7 @@ export function stateNames(config) {
 
 export function eventPlan({ action, set, askedOnce, quiet, current, config, headReviewed }) {
   if (set?.from === 'asked' && !askedOnce && action !== 'labeled') return { state: null, dropReady: false };
-  const dropReady = action === 'synchronize' || (action !== 'closed' && !headReviewed);
+  const dropReady = action === 'synchronize' || action === 'edited' || (action !== 'closed' && !headReviewed);
   if (!set) return { state: null, dropReady };
   if (action === 'closed') {
     const names = stateNames(config).all;
@@ -292,8 +292,22 @@ async function eventMode({ env, fetch, say }) {
   const action = event?.action;
   if (!pr || !ACTIONS.includes(action)) return say('PR review labels: nothing to do (other action)'), 0;
   if (action === 'labeled' && lower(event.label?.name) !== lower(label)) return say('PR review labels: nothing to do (other label)'), 0;
+  if (action === 'edited' && !event.changes?.base) return say('PR review labels: nothing to do (the base branch is the same)'), 0;
   if (pr.head?.repo?.full_name !== repo || pr.draft) return say('PR review labels: nothing to do (a fork or a draft)'), 0;
+  const oldBase = action === 'edited' ? String(event.changes.base.ref?.from ?? '') : '';
+  const old = BASE_REF.test(oldBase) ? await readConfig(api, repo, oldBase, DEFAULT_CRITERIA_DIR) : { kind: 'none' };
+  const oldReady = old.kind === 'ok' ? stateNames(old.config).ready : new Set();
   const loaded = await readConfig(api, repo, String(pr.base?.ref ?? ''), DEFAULT_CRITERIA_DIR);
+  if (loaded.kind !== 'ok' && oldReady.size) {
+    const live = await api.pullRequest({ repo, number: pr.number });
+    const current = (live.labels ?? []).map((l) => l.name);
+    const author = String(live.user?.login ?? '');
+    const set = setOf(old.config, { author, role: needsRole(old.config, author) ? await roleOf(author) : '' });
+    const asked = set?.from !== 'asked' || has(current, label) || (await api.issueEvents({ repo, number: pr.number })).items.some((e) => e.event === 'labeled' && lower(e.label) === lower(label));
+    const off = asked ? current.filter((n) => oldReady.has(lower(n))) : [];
+    await writeLabels({ api, repo, number: pr.number, change: { add: null, remove: off }, dropped: [] });
+    if (off.length) summaryWriter(env, say)(`PR review labels: edited: took off ${off.map((n) => one(n)).join(', ')}`);
+  }
   if (loaded.kind === 'none') return say(`PR review labels: no ${labelsPathOf(DEFAULT_CRITERIA_DIR)}, nothing labelled`), 0;
   if (loaded.kind === 'bad') {
     summaryWriter(env, say)(`::error::PR review labels: ${loaded.error}`);
@@ -327,7 +341,7 @@ async function eventMode({ env, fetch, say }) {
     const wantedName = plan.state && set ? set.labels[plan.state] : null;
     const known = await existsMap({ api, repo, names: wantedName && !has(current, wantedName) ? [wantedName] : [] });
     const change = labelChange({ config, set: set ?? { labels: {} }, state: plan.state, current, exists: (n) => known.get(n) === true });
-    const dropped = plan.dropReady ? current.filter((n) => stateNames(config).ready.has(lower(n)) && !change.remove.includes(n) && lower(n) !== lower(change.add)) : [];
+    const dropped = plan.dropReady ? current.filter((n) => (stateNames(config).ready.has(lower(n)) || oldReady.has(lower(n))) && !change.remove.includes(n) && lower(n) !== lower(change.add)) : [];
     return { plan, change, dropped };
   };
   let basis = (now.labels ?? []).map((l) => l.name);
@@ -348,7 +362,7 @@ async function eventMode({ env, fetch, say }) {
       return 0;
     }
     if (replans >= REPLANS) {
-      const ready = plan.dropReady ? latest.filter((n) => stateNames(config).ready.has(lower(n))) : [];
+      const ready = plan.dropReady ? latest.filter((n) => stateNames(config).ready.has(lower(n)) || oldReady.has(lower(n))) : [];
       if (ready.length === 0) return say(`PR review labels: ${action}: the labels kept changing, nothing changed`), 0;
       await writeLabels({ api, repo, number: pr.number, change: { add: null, remove: ready, missing: [] }, dropped: [] });
       summaryWriter(env, say)(`PR review labels: ${action}: the labels kept changing; took off ${ready.map((n) => one(n)).join(', ')}`);
@@ -411,6 +425,8 @@ async function reviewMode({ argv, env, fetch, now, sleep, say }) {
   const pr = await api.pullRequest({ repo, number });
   if (pr.head?.repo?.full_name !== repo || pr.draft || pr.state !== 'open') return say('PR review labels: nothing to do (a fork, a draft or not open)'), 0;
   if (pr.head.sha !== values.head) return say('PR review labels: new commits arrived after the review, nothing changed'), 0;
+  const isMoved = (p) => p.head?.sha !== values.head || p.base?.ref !== values['base-ref'];
+  if (isMoved(pr)) return say('PR review labels: the base branch changed after the review, nothing changed'), 0;
   const author = values.author;
   const role = needsRole(config, author) ? await roleOf(author) : '';
   const set = setOf(config, { author, role });
@@ -447,14 +463,14 @@ async function reviewMode({ argv, env, fetch, now, sleep, say }) {
       if (missing.some((m) => !m.waitable) || now() >= deadline) break;
       await sleep(WAIT_STEP_MS);
       const moved = await api.pullRequest({ repo, number });
-      if (moved.head?.sha !== values.head) return say('PR review labels: the head moved while waiting, nothing changed'), 0;
+      if (isMoved(moved)) return say('PR review labels: the head or the base branch moved while waiting, nothing changed'), 0;
       if (gone(moved)) return say(goneText), 0;
       mergeable = await readMergeable({ api, repo, number, first: moved.mergeable ?? null, sleep });
       seen = { pr: moved, reviews: await readReviews(api, repo, number) };
     }
   }
   const before = await api.pullRequest({ repo, number });
-  if (before.head?.sha !== values.head) return say('PR review labels: the head moved, nothing changed'), 0;
+  if (isMoved(before)) return say('PR review labels: the head or the base branch moved, nothing changed'), 0;
   if (gone(before)) return say(goneText), 0;
   if (state === 'ready') {
     const f = await facts(before, await readReviews(api, repo, number));
@@ -468,7 +484,7 @@ async function reviewMode({ argv, env, fetch, now, sleep, say }) {
     if (q.quiet) return write(`PR review labels: ${one(q.by)} (quietAfter) reviewed or commented meanwhile, no label changed`), 0;
   }
   const latest = await api.pullRequest({ repo, number });
-  if (latest.head?.sha !== values.head) return say('PR review labels: the head moved, nothing changed'), 0;
+  if (isMoved(latest)) return say('PR review labels: the head or the base branch moved, nothing changed'), 0;
   if (gone(latest)) return say(goneText), 0;
   const target = set.labels[state] ?? null;
   const fresh = (latest.labels ?? []).map((l) => l.name);
@@ -476,7 +492,7 @@ async function reviewMode({ argv, env, fetch, now, sleep, say }) {
   const change = labelChange({ config, set, state, current: fresh, exists: (n) => known.get(n) === true });
   await writeLabels({ api, repo, number, change, dropped: [] });
   const after = await api.pullRequest({ repo, number });
-  if ((after.head?.sha !== values.head || gone(after)) && state === 'ready' && change.add) await api.removeLabel({ repo, number, name: change.add });
+  if ((isMoved(after) || gone(after)) && state === 'ready' && change.add) await api.removeLabel({ repo, number, name: change.add });
   const text = checkText({ state, head: values.head, nowIso: new Date(now()).toISOString(), missing, skipped: change.missing });
   await api.createCheckRun({ repo, head: values.head, name: CHECK_NAME, conclusion: text.conclusion, title: text.title, summary: text.summary });
   write(`PR review labels: ${text.title}\n${text.summary}`);

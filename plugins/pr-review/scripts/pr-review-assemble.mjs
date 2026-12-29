@@ -9,7 +9,7 @@ import { scoreReview, validateScoreConfig, lensesOf, SEVERITIES } from '../assem
 import { validateTemplate, renderComment, renderAreas, countPhrase, pointsRoom, RECHECK_PLACEHOLDERS } from '../assemble/template.mjs';
 import { validateVoice, allPassed, browserLine, isUntried, quote, lightOf, signatureLine, lineComment, leftOutLine, oneLine, POINTS_MARK, PUSH } from '../assemble/voice.mjs';
 import { stateOf } from '../assemble/state.mjs';
-import { readJudged, decidePoints, splitNew, capNew, pointOfIssue, recheckHeading, recheckLines } from '../assemble/recheck.mjs';
+import { readJudged, decidePoints, splitNew, keepRaised, capNew, pointOfIssue, recheckHeading, recheckLines } from '../assemble/recheck.mjs';
 
 const MAX_BYTES = 256 * 1024;
 const safeDir = (d) => { const s = String(d || ''); return s && !s.startsWith('/') && !s.startsWith('-') && !s.split('/').includes('..') && !s.includes('\\'); };
@@ -122,13 +122,23 @@ const diffSentence = (scan, reasons) => {
   const asBinary = bin.length ? `The diff shows these files as binary, so they were not read: ${bin.map(quoted).join(', ')}${moreBin > 0 ? `, and ${moreBin} more` : ''}.` : '';
   return [size, asBinary].filter(Boolean).join(' ');
 };
+const beforeSentence = (scan) => {
+  const u = scan.unreadBefore;
+  const total = u ? u.paths.length + u.more : 0;
+  if (!total) return '';
+  const shown = u.paths.slice(0, 5).map(quoted);
+  const more = total - shown.length;
+  const named = [...shown, ...(more > 0 ? [shown.length ? `and ${more} more` : `${more} file${more === 1 ? '' : 's'}`] : [])].join(', ');
+  return `An earlier review could not read all of the diff, and this one did not read that part either: ${named}.`;
+};
 const coverageSentence = (scan) => {
   const n = (scan.notCovered?.count ?? 0) - (isUntried(scan.evidence) ? scan.evidence.untried.count : 0);
   return Number.isInteger(n) && n > 0 ? `No browser check covers ${n} changed file${n === 1 ? '' : 's'}.` : '';
 };
 const notCheckedText = (scan, reasons) => {
   const unknown = scan.conflict?.status === 'unknown' ? `I could not tell whether this pull request has a conflict with ${quote(scan.conflict.base)}.` : '';
-  const [coverage, diff] = [coverageSentence(scan), diffSentence(scan, reasons)];
+  const coverage = coverageSentence(scan);
+  const diff = [diffSentence(scan, reasons), beforeSentence(scan)].filter(Boolean).join(' ');
   return [coverage ? `**Good to know:** ${coverage}` : '', diff || unknown ? `**Not checked:** ${[diff, unknown].filter(Boolean).join(' ')}` : ''].filter(Boolean).join('\n\n');
 };
 const CLOSING_MARK = '<!-- worca:closing -->';
@@ -161,7 +171,7 @@ export default async function ({ inputs, outputs, params, ctx, log }) {
     dropped.push(...split.dropped);
     const read = readJudged({ dir: ctx.pipelineDir, cycle: cycleOf({ inputs, outputs }) });
     judgeWarning = read.warning;
-    decided = decidePoints(earlier, read.judged);
+    decided = keepRaised(decidePoints(earlier, read.judged), split.again);
     const capped = capNew(split.fresh, decided.filter((p) => p.status === 'open' || p.status === 'partly').length);
     issues = capped.fresh;
     dropped.push(...capped.dropped);

@@ -79,7 +79,8 @@ runs they apply to. **Group** and **Delete** need Advanced and up, and
 example, you can't stop a run that already finished. **Cancel** ends the selection.
 
 Archiving or deleting several runs can take a few seconds, because each run's worktree and local branch are removed. While
-that runs, the bar says so (`Archiving 3 runs…`) and its buttons wait until it's done.
+that runs, the bar says so (`Archiving 3 runs…`) and its buttons wait until it's done. Archive or Stop picked
+elsewhere in the meantime waits too, and a note says why.
 
 ## Archive
 

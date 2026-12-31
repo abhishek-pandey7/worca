@@ -58,7 +58,6 @@ export function createRunsBulk({ host: el, deps }) {
     if (!bar) return;
     const on = deps.runsUi.selecting || deps.runsUi.sel.size > 0;
     bar.hidden = !on;
-    if (deps.runsUi.bulkBusy) bar.setAttribute('aria-busy', 'true'); else bar.removeAttribute('aria-busy');
     el.runsList.classList.toggle('is-selecting', on);
     const all = document.getElementById('runs-all');
     const allWrap = document.querySelector('.runs-all-wrap');
@@ -78,6 +77,9 @@ export function createRunsBulk({ host: el, deps }) {
       if (labelBtn.disabled) labelBtn.title = 'None of the selected runs can be tagged yet'; else labelBtn.removeAttribute('title');
     }
     // #2047: a request in flight owns the bar until it answers: its words in place of the count, every button waiting.
+    // Cancel is the one button nothing above repaints, so it comes back on here once the request has answered.
+    const cancel = bar.querySelector('[data-bulk="cancel"]');
+    if (cancel) cancel.disabled = false;
     if (deps.runsUi.bulkBusy) {
       const words = bar.querySelector('.runs-bulk-n');
       if (words) words.textContent = bulkBusyText(deps.runsUi.bulkBusy);
@@ -101,7 +103,10 @@ export function createRunsBulk({ host: el, deps }) {
     return hasUnappliedCopy(row, run) ? { ...t, unapplied: true, ...(isNoProjectRun(row || run) ? { noProject: true } : {}) } : t;
   }
   async function runBulkAction(action, targets = selectedTargets()) {
-    if (deps.runsUi.bulkBusy) return;   // one bulk request at a time (#2047); the bar and the row ⋯ say which one runs
+    if (deps.runsUi.bulkBusy) {   // one bulk request at a time (#2047); Archive or Stop from a run's or group's page says why it waits
+      notify({ tone: 'info', title: bulkBusyText(deps.runsUi.bulkBusy), detail: 'Try again when it finishes.', key: 'runs-bulk-busy' });
+      return;
+    }
     const plan = planBulk(action, targets.map(withUnapplied));
     const ask = bulkConfirm(action, plan);
     if (ask && !(await confirmModal(ask))) return;
